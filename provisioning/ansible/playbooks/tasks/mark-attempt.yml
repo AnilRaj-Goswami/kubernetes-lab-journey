@@ -1,0 +1,8 @@
+---
+- name: Record this attempt immediately before kubeadm changes the node
+  ansible.builtin.copy:
+    dest: /run/klj-kubeadm-attempt
+    content: "{{ klj_attempt }}"
+    owner: root
+    mode: "0600"
+  when: klj_fresh_install | default(false) | bool

@@ -1,0 +1,21 @@
+---
+- name: Verify Kubernetes and runtime executables before probing containerd
+  ansible.builtin.shell: |
+    missing=""
+    for tool in kubeadm kubelet kubectl containerd crictl; do
+      command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+    done
+    if [ -n "$missing" ]; then
+      echo "Missing executables in PATH:$missing. Check APT packages and PATH. cri-tools provides crictl." >&2
+      exit 1
+    fi
+  changed_when: false
+
+- name: Wait for the containerd CRI endpoint
+  ansible.builtin.command: "crictl --runtime-endpoint {{ cri_socket }} --timeout 15s info"
+  register: cri_probe
+  changed_when: false
+  until: cri_probe is succeeded
+  retries: 5
+  delay: 5
+  timeout: 45

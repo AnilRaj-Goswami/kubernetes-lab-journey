@@ -1,0 +1,45 @@
+---
+- name: Determine rollback eligibility before kubeadm starts
+  hosts: kubernetes
+  strategy: linear
+  throttle: 1
+  become: true
+  any_errors_fatal: true
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+  tasks:
+    - name: Look for existing cluster state and user kubeconfig
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_python_interpreter }}"
+          - -c
+          - "{{ lookup('file', 'reset_guard.py') }}"
+          - --baseline
+          - "{{ ansible_user }}"
+      register: klj_baseline
+      changed_when: false
+    - name: Allow rollback only if every node is fresh
+      ansible.builtin.set_fact:
+        klj_fresh_install: >-
+          {{ groups['kubernetes'] | map('extract', hostvars, 'klj_baseline')
+             | map(attribute='stdout') | unique | list == ['fresh'] }}
+    - name: Report rollback eligibility
+      ansible.builtin.debug:
+        msg: "{{ 'Fresh installation rollback enabled' if klj_fresh_install else 'Existing state detected. Automatic reset disabled for the entire cluster.' }}"
+      run_once: true
+
+    - name: Refuse existing state on a requested clean start
+      ansible.builtin.assert:
+        that: klj_fresh_install | bool
+        fail_msg: Existing cluster state detected. Restore clean guests or disable require_clean to resume.
+      when: klj_require_clean | default(false) | bool
+      run_once: true
+    - name: Share the cluster-wide rollback decision with subsequent stages of this job
+      ansible.builtin.copy:
+        content: "{{ {'klj_fresh_install': klj_fresh_install | bool} | to_json }}"
+        dest: "{{ klj_decision_path }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+      when: klj_decision_path is defined
+      run_once: true

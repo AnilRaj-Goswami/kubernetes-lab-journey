@@ -1,0 +1,13 @@
+---
+# Cluster-wide defaults for all nodes. Quote versions to preserve trailing zeros.
+lab_profile: ubuntu2604  # ubuntu2604 or ubuntu2404
+kubernetes_minor: "1.35"  # kubeadm, kubelet and kubectl use this APT stream
+containerd_minor: "2.2"   # containerd.io includes runc
+# Preserve the existing cached manifest. Set a tag such as v0.27.4 to pin a release.
+flannel_release: "latest"
+busybox_version: "1.36.1"  # DNS smoke test
+# Supported minor series on the self-hosted runner (validation only).
+runner_ansible_core: ["2.20", "2.21"]
+runner_python: ["3.12", "3.13", "3.14"]
+# cri-tools and CNI binaries follow the Kubernetes repository's dependencies.
+# Ubuntu utilities follow APT. The Actions runner updates itself.

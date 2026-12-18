@@ -1,0 +1,53 @@
+---
+- name: Repair verified prerequisites on the selected lab guests
+  hosts: control_plane:workers
+  serial: 1
+  become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Require a matching preflight identity before writing to this VM
+      ansible.builtin.raw: |
+        set -eu
+        . /etc/os-release
+        [ "$(uname -m)" = x86_64 ]
+        [ "$(hostname | cut -d. -f1)" = {{ inventory_hostname | quote }} ]
+        [ "$(cat /sys/class/dmi/id/product_uuid)" = {{ verified_uuids[inventory_hostname] | quote }} ]
+        ip -4 addr show | awk '$1=="inet"{split($2,a,"/"); print a[1]}' | grep -Fxq {{ ansible_host | quote }}
+        case {{ lab_profile | quote }}:"$ID":"$VERSION_ID" in
+          ubuntu2604:ubuntu:26.04|ubuntu2404:ubuntu:24.04) [ "$(dpkg --print-architecture)" = amd64 ] ;;
+          *) exit 1 ;;
+        esac
+      changed_when: false
+      no_log: true
+    - name: Bootstrap missing distribution Python without replacing a custom interpreter
+      ansible.builtin.raw: |
+        set -eu
+        if [ ! -e /usr/bin/python3 ]; then
+          apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove python3
+          echo KLJ_BOOTSTRAPPED
+        fi
+      when: ansible_python_interpreter == '/usr/bin/python3'
+      register: bootstrap
+      until: >-
+        bootstrap is succeeded or
+        'dns: transient error' not in (bootstrap.stderr | default('') | lower)
+      retries: 3
+      delay: 10
+      changed_when: "'KLJ_BOOTSTRAPPED' in bootstrap.stdout"
+    - ansible.builtin.setup:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+  tasks:
+    - name: Attempt independent repairs even after a group fails
+      ansible.builtin.include_tasks: tasks/recover-group.yml
+      loop:
+        - prepare-packages
+        - prepare-swap
+        - prepare-modules
+        - prepare-sysctls
+      loop_control:
+        loop_var: repair_group
+    - name: Report any failed repair groups after all attempts
+      ansible.builtin.assert:
+        that: failed_groups | default([]) | length == 0
+        fail_msg: "Unresolved prerequisite tasks on {{ inventory_hostname }}: {{ failed_groups | default([]) | join(', ') }}"

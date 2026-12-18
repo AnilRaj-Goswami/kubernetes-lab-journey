@@ -1,0 +1,127 @@
+---
+- name: Check every dedicated lab VM before resetting anything
+  hosts: kubernetes
+  become: true
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+    - name: Require separate purge authorization and all nodes
+      ansible.builtin.assert:
+        that:
+          - klj_confirm_purge | default('') == 'PURGE'
+          - ansible_play_hosts | sort == groups['kubernetes'] | sort
+          - not ansible_check_mode
+    - ansible.builtin.import_tasks: tasks/audit-purge.yml
+      vars:
+        purge_phase: before
+    - ansible.builtin.set_fact:
+        purge_verified: true
+
+- import_playbook: baseline.yml
+
+- name: Remember whether this cluster needs teardown
+  hosts: kubernetes
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.set_fact:
+        reset_needed: "{{ not (klj_fresh_install | bool) }}"
+
+- import_playbook: teardown.yml
+  when: reset_needed | bool
+  vars:
+    klj_confirm_reset: RESET
+
+- import_playbook: baseline.yml
+  vars:
+    klj_require_clean: true
+
+- name: Require a clean runtime everywhere before uninstalling packages
+  hosts: kubernetes
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - purge_verified | default(false) | bool
+          - klj_fresh_install | bool
+    - ansible.builtin.import_tasks: tasks/audit-purge.yml
+      vars:
+        purge_phase: clean
+    - ansible.builtin.set_fact:
+        purge_ready: true
+
+- name: Purge dedicated lab guests one at a time
+  hosts: workers:control_plane
+  serial: 1
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+    - name: Check all guests passed the audit
+      ansible.builtin.assert:
+        that:
+          - klj_confirm_purge | default('') == 'PURGE'
+          - hostvars[item].purge_ready | default(false) | bool
+      loop: "{{ groups['kubernetes'] }}"
+    - ansible.builtin.import_tasks: tasks/audit-purge.yml
+      vars:
+        purge_phase: clean
+    - name: Save verified package names
+      ansible.builtin.set_fact:
+        purge_packages: "{{ purge_audit.stdout.split() }}"
+    - name: Stop lab services before removing runtime data
+      ansible.builtin.systemd:
+        name: "{{ item.service }}"
+        state: stopped
+        enabled: false
+      when: item.package in purge_packages
+      loop:
+        - {package: kubelet, service: kubelet}
+        - {package: containerd.io, service: containerd}
+    - ansible.builtin.import_tasks: tasks/audit-purge.yml
+      vars:
+        purge_phase: stopped
+    - name: Purge only named packages including their held versions
+      ansible.builtin.command:
+        argv: "{{ ['dpkg', '--purge'] + purge_packages }}"
+      when: purge_packages | length > 0
+      timeout: 300
+    - ansible.builtin.import_tasks: tasks/audit-purge.yml
+      vars:
+        purge_phase: stopped
+    - name: Remove the dedicated image store and lab-owned settings
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /var/lib/containerd
+        - /etc/containerd/config.toml
+        - /etc/apt/sources.list.d/klj-docker.list
+        - /etc/apt/sources.list.d/klj-kubernetes.list
+        - /etc/apt/keyrings/klj-docker.asc
+        - /etc/apt/keyrings/klj-kubernetes.asc
+        - /etc/modules-load.d/klj-kubernetes.conf
+        - /etc/sysctl.d/99-klj-kubernetes.conf
+    - name: Remove only the managed hosts block
+      ansible.builtin.blockinfile:
+        path: /etc/hosts
+        marker: "# {mark} KUBERNETES LAB JOURNEY"
+        state: absent
+    - name: Restore swap entries commented by this lab
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^# KLJ disabled swap: (.*)$'
+        replace: '\1'
+    - name: Reboot to apply the original host settings
+      ansible.builtin.reboot:
+        reboot_timeout: 240
+    - ansible.builtin.import_tasks: tasks/audit-purge.yml
+      vars:
+        purge_phase: verify
+
+- import_playbook: baseline.yml
+  vars:
+    klj_require_clean: true

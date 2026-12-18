@@ -1,0 +1,43 @@
+---
+- name: Install Flannel on Ubuntu
+  hosts: control_plane
+  become: true
+  vars:
+    flannel_manifest: "/etc/klj-flannel{{ '' if flannel_release == 'latest' else '-' ~ flannel_release }}.yml"
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+  tasks:
+    - name: Validate the release before building a cache path
+      ansible.builtin.assert:
+        that: flannel_release is match('^(latest|v[0-9]+[.][0-9]+[.][0-9]+)$')
+    - name: Configure Ubuntu pod networking
+      block:
+        - name: Refuse to overlay an existing Calico installation
+          ansible.builtin.command: kubectl get crd installations.operator.tigera.io --ignore-not-found -o name
+          register: existing_tigera
+          changed_when: false
+          failed_when: existing_tigera.rc != 0 or existing_tigera.stdout != ''
+        - name: Cache the release manifest on first install
+          ansible.builtin.get_url:
+            url: "https://github.com/flannel-io/flannel/releases/{{ 'latest/download' if flannel_release == 'latest' else 'download/' ~ flannel_release }}/kube-flannel.yml"
+            dest: "{{ flannel_manifest }}"
+            mode: "0644"
+            force: false
+            timeout: 30
+          register: download
+          until: download is succeeded
+          retries: 2
+          delay: 5
+        - name: Read the upstream manifest
+          ansible.builtin.slurp:
+            src: "{{ flannel_manifest }}"
+          register: flannel
+        - name: Apply Flannel with the inventory pod network and kubelet host IP
+          ansible.builtin.command:
+            cmd: kubectl apply -f -
+            stdin: >-
+              {{ flannel.content | b64decode | from_yaml_all | list | klj_flannel(pod_cidr) | to_json }}
+          register: applied
+          changed_when: "' created' in applied.stdout or ' configured' in applied.stdout"

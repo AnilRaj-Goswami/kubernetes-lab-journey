@@ -1,0 +1,8 @@
+{
+  "vmrun": "C:/Program Files (x86)/VMware/VMware Workstation/vmrun.exe",
+  "nodes": {
+    "lab-control": "C:/Example/VMs/lab-control/lab-control.vmx",
+    "lab-worker-1": "C:/Example/VMs/lab-worker-1/lab-worker-1.vmx",
+    "lab-worker-2": "C:/Example/VMs/lab-worker-2/lab-worker-2.vmx"
+  }
+}

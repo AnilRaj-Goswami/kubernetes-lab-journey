@@ -1,0 +1,7 @@
+---
+- name: Record failures without skipping unrelated repairs
+  block:
+    - ansible.builtin.include_tasks: "{{ repair_group }}.yml"
+  rescue:
+    - ansible.builtin.set_fact:
+        failed_groups: "{{ (failed_groups | default([])) + [repair_group] }}"

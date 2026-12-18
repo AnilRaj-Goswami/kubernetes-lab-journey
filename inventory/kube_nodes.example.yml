@@ -1,0 +1,21 @@
+---
+all:
+  children:
+    kubernetes:
+      vars:
+        # Inputs for this lab. Set the login and hostnames to match your guests.
+        ansible_user: labadmin
+        ansible_become_method: sudo
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_port: 22
+      children:
+        control_plane:
+          hosts:
+            lab-control:
+              ansible_host: 192.168.100.10
+        workers:
+          hosts:
+            lab-worker-1:
+              ansible_host: 192.168.100.20
+            lab-worker-2:
+              ansible_host: 192.168.100.30

@@ -1,0 +1,87 @@
+---
+- name: Initialize control plane
+  hosts: control_plane
+  become: true
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+  tasks:
+    - name: Resolve control plane patch from installed kubeadm
+      ansible.builtin.command: kubeadm version -o short
+      register: installed_kubeadm
+      changed_when: false
+      failed_when: >-
+        installed_kubeadm.stdout is not match('^v1[.][0-9]+[.][0-9]+$') or
+        (installed_kubeadm.stdout is not match('^v' ~ (kubernetes_minor | regex_escape) ~ '[.][0-9]+$'))
+    - name: Render kubeadm configuration
+      ansible.builtin.copy:
+        dest: /etc/klj-kubeadm-init.yml
+        mode: "0600"
+        content: |
+          apiVersion: kubeadm.k8s.io/v1beta4
+          kind: InitConfiguration
+          localAPIEndpoint:
+            advertiseAddress: "{{ ansible_host }}"
+            bindPort: 6443
+          nodeRegistration:
+            name: "{{ inventory_hostname }}"
+            criSocket: "{{ cri_socket }}"
+            kubeletExtraArgs:
+              - name: node-ip
+                value: "{{ ansible_host }}"
+          ---
+          apiVersion: kubeadm.k8s.io/v1beta4
+          kind: ClusterConfiguration
+          kubernetesVersion: "{{ installed_kubeadm.stdout }}"
+          controlPlaneEndpoint: "{{ ansible_host }}:6443"
+          networking:
+            podSubnet: "{{ pod_cidr }}"
+            serviceSubnet: "{{ service_cidr }}"
+          ---
+          apiVersion: kubelet.config.k8s.io/v1beta1
+          kind: KubeletConfiguration
+          cgroupDriver: systemd
+    - ansible.builtin.import_tasks: tasks/mark-attempt.yml
+    - name: Initialize once
+      ansible.builtin.command: kubeadm init --config /etc/klj-kubeadm-init.yml
+      args:
+        creates: /etc/kubernetes/admin.conf
+      no_log: true
+    - name: Wait for API server
+      ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf get --raw=/readyz
+      register: api_ready
+      until: api_ready.rc == 0
+      retries: 30
+      delay: 5
+      changed_when: false
+    - name: Resolve the SSH user's actual home and primary GID
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_python_interpreter }}"
+          - -c
+          - "import pwd, sys; u = pwd.getpwnam(sys.argv[1]); print(u.pw_dir); print(u.pw_gid)"
+          - "{{ ansible_user }}"
+      register: lab_login
+      changed_when: false
+    - name: Resolve kubeconfig destination
+      ansible.builtin.set_fact:
+        login_home: "{{ lab_login.stdout_lines[0] }}"
+        login_gid: "{{ lab_login.stdout_lines[1] }}"
+    - name: Reject missing or unsafe home directory
+      ansible.builtin.assert:
+        that: login_home is match('^/.+') and '..' not in login_home.split('/')
+    - name: Create private kubeconfig directory
+      ansible.builtin.file:
+        path: "{{ login_home }}/.kube"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ login_gid }}"
+        mode: "0700"
+    - name: Install private lab kubeconfig
+      ansible.builtin.copy:
+        src: /etc/kubernetes/admin.conf
+        dest: "{{ login_home }}/.kube/config"
+        remote_src: true
+        owner: "{{ ansible_user }}"
+        group: "{{ login_gid }}"
+        mode: "0600"
+        force: false

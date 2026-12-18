@@ -1,0 +1,7 @@
+---
+min_cpus: 2
+min_memory_mib: 1800
+min_root_gib: 20
+pod_cidr: "10.244.0.0/16"
+service_cidr: "10.96.0.0/12"
+cri_socket: "unix:///run/containerd/containerd.sock"

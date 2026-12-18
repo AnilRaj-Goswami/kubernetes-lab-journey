@@ -1,0 +1,13 @@
+---
+- name: Reset workers from this failed installation
+  hosts: workers
+  serial: 1
+  become: true
+  tasks:
+    - ansible.builtin.import_tasks: tasks/rollback-node.yml
+
+- name: Reset the control plane after workers
+  hosts: control_plane
+  become: true
+  tasks:
+    - ansible.builtin.import_tasks: tasks/rollback-node.yml

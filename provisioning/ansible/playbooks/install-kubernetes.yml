@@ -1,0 +1,12 @@
+---
+- name: Install Kubernetes packages
+  hosts: control_plane:workers
+  serial: 1
+  become: true
+  any_errors_fatal: true
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+  tasks:
+    - name: Install APT packages
+      ansible.builtin.import_tasks: tasks/ubuntu-install-kubernetes.yml
+    - ansible.builtin.import_tasks: tasks/check-cri.yml

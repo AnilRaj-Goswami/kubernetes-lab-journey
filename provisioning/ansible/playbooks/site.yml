@@ -1,0 +1,10 @@
+---
+- import_playbook: prepare-nodes.yml
+- import_playbook: install-containerd.yml
+- import_playbook: install-kubernetes.yml
+- import_playbook: baseline.yml
+  when: klj_attempt is defined
+- import_playbook: init-control-plane.yml
+- import_playbook: join-workers.yml
+- import_playbook: install-network.yml
+- import_playbook: validate-cluster.yml

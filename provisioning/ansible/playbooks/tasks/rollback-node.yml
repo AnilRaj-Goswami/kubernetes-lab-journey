@@ -1,0 +1,48 @@
+---
+- ansible.builtin.import_tasks: guard.yml
+- name: Require a workflow attempt ID
+  ansible.builtin.assert:
+    that: klj_attempt is defined and klj_attempt is match('^[0-9]+-[0-9]+$')
+- name: Verify the root-owned marker for this exact attempt
+  ansible.builtin.stat:
+    path: /run/klj-kubeadm-attempt
+    checksum_algorithm: sha256
+  register: marker
+- name: Clean up only nodes that started kubeadm during this fresh install
+  when:
+    - marker.stat.isreg | default(false)
+    - marker.stat.uid == 0
+    - marker.stat.mode == '0600'
+    - marker.stat.checksum == (klj_attempt | hash('sha256'))
+  block:
+    - name: Remove the lab kubeconfig only when identical to this admin configuration
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_python_interpreter }}"
+          - -c
+          - |
+            import pwd, sys
+            from pathlib import Path
+            config = Path(pwd.getpwnam(sys.argv[1]).pw_dir) / ".kube/config"
+            admin = Path("/etc/kubernetes/admin.conf")
+            if admin.is_file() and config.is_file() and not config.is_symlink():
+                if config.read_bytes() == admin.read_bytes():
+                    config.unlink()
+                    print("removed")
+          - "{{ ansible_user }}"
+      register: user_config
+      changed_when: "'removed' in user_config.stdout"
+      when: inventory_hostname in groups['control_plane']
+    - name: Undo kubeadm initialization or join
+      ansible.builtin.command: "kubeadm reset --force --cri-socket {{ cri_socket }}"
+      timeout: 180
+    - name: Remove generated CNI configuration and attempt marker
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/cni/net.d/10-calico.conflist
+        - /etc/cni/net.d/10-flannel.conflist
+        - /etc/cni/net.d/calico-kubeconfig
+        - /run/klj-kubeadm-join.yml
+        - /run/klj-kubeadm-attempt

@@ -1,0 +1,61 @@
+---
+- name: Join workers
+  hosts: workers
+  serial: 1
+  become: true
+  any_errors_fatal: true
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+    - name: Check master identity
+      ansible.builtin.setup:
+      delegate_to: "{{ groups['control_plane'][0] }}"
+      delegate_facts: true
+      run_once: true
+    - name: Assert master is disposable lab
+      ansible.builtin.assert:
+        that:
+          - hostvars[groups['control_plane'][0]].ansible_hostname == groups['control_plane'][0]
+          - "hostvars[groups['control_plane'][0]].ansible_host in hostvars[groups['control_plane'][0]].ansible_all_ipv4_addresses"
+      run_once: true
+  tasks:
+    - name: Inspect worker registration
+      ansible.builtin.stat:
+        path: /etc/kubernetes/kubelet.conf
+      register: worker_config
+    - name: Join unregistered worker
+      when: not worker_config.stat.exists
+      block:
+        - name: Generate short-lived CA-pinned join command
+          ansible.builtin.command: kubeadm token create --ttl 15m --print-join-command
+          delegate_to: "{{ groups['control_plane'][0] }}"
+          register: join_command
+          no_log: true
+        - name: Render private join configuration
+          ansible.builtin.copy:
+            dest: /run/klj-kubeadm-join.yml
+            mode: "0600"
+            content: |
+              apiVersion: kubeadm.k8s.io/v1beta4
+              kind: JoinConfiguration
+              discovery:
+                bootstrapToken:
+                  apiServerEndpoint: "{{ hostvars[groups['control_plane'][0]].ansible_host }}:6443"
+                  token: "{{ join_command.stdout.split()[join_command.stdout.split().index('--token') + 1] }}"
+                  caCertHashes:
+                    - "{{ join_command.stdout.split()[join_command.stdout.split().index('--discovery-token-ca-cert-hash') + 1] }}"
+              nodeRegistration:
+                name: "{{ inventory_hostname }}"
+                criSocket: "{{ cri_socket }}"
+                kubeletExtraArgs:
+                  - name: node-ip
+                    value: "{{ ansible_host }}"
+          no_log: true
+        - ansible.builtin.import_tasks: tasks/mark-attempt.yml
+        - name: Join cluster
+          ansible.builtin.command: kubeadm join --config /run/klj-kubeadm-join.yml
+          no_log: true
+      always:
+        - name: Remove transient token configuration
+          ansible.builtin.file:
+            path: /run/klj-kubeadm-join.yml
+            state: absent

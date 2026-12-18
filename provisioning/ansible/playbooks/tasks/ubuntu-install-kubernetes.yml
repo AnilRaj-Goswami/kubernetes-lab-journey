@@ -1,0 +1,47 @@
+---
+- name: Ensure keyring directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+- name: Fetch Kubernetes signing key
+  ansible.builtin.get_url:
+    url: "https://pkgs.k8s.io/core:/stable:/v{{ kubernetes_minor }}/deb/Release.key"
+    dest: /etc/apt/keyrings/klj-kubernetes.asc
+    mode: "0644"
+- name: Configure signed minor-specific repository
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by=/etc/apt/keyrings/klj-kubernetes.asc] https://pkgs.k8s.io/core:/stable:/v{{ kubernetes_minor }}/deb/ /"
+    filename: klj-kubernetes
+    state: present
+    update_cache: false
+- name: Refresh package indexes including Kubernetes repository
+  ansible.builtin.command: apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+  register: apt_refresh
+  until: apt_refresh.rc == 0
+  retries: 3
+  delay: 10
+  changed_when: false
+- name: Install Kubernetes from the configured minor repository
+  ansible.builtin.apt:
+    name:
+      - "kubeadm"
+      - "kubelet"
+      - "kubectl"
+      - "cri-tools"
+    state: present
+    update_cache: false
+    lock_timeout: 120
+  register: kubernetes_install
+  until: kubernetes_install is succeeded
+  retries: 3
+  delay: 10
+- name: Hold packages
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: [kubeadm, kubelet, kubectl]
+- name: Enable kubelet
+  ansible.builtin.systemd:
+    name: kubelet
+    enabled: true

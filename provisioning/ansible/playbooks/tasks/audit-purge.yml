@@ -1,0 +1,11 @@
+---
+- name: Check for shared storage and calculate the package list
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_python_interpreter }}"
+      - -c
+      - "{{ lookup('file', 'purge_guard.py') }}"
+      - "{{ purge_phase }}"
+      - "{{ lookup('file', 'klj-containerd.toml') }}"
+  register: purge_audit
+  changed_when: false

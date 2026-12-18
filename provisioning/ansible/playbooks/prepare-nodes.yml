@@ -1,0 +1,22 @@
+---
+- name: Prepare lab nodes without changing host networking
+  hosts: control_plane:workers
+  serial: 1
+  become: true
+  any_errors_fatal: true
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+
+  tasks:
+    - ansible.builtin.import_tasks: tasks/prepare-packages.yml
+    - name: Configure consistent node name resolution
+      ansible.builtin.blockinfile:
+        path: /etc/hosts
+        marker: "# {mark} KUBERNETES LAB JOURNEY"
+        block: |
+          {% for node in groups['kubernetes'] %}
+          {{ hostvars[node].ansible_host }} {{ node }}
+          {% endfor %}
+    - ansible.builtin.import_tasks: tasks/prepare-swap.yml
+    - ansible.builtin.import_tasks: tasks/prepare-modules.yml
+    - ansible.builtin.import_tasks: tasks/prepare-sysctls.yml

@@ -1,0 +1,67 @@
+---
+- name: Validate nodes
+  hosts: control_plane:workers
+  serial: 1
+  become: true
+  any_errors_fatal: true
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+  tasks:
+    - name: Verify swap is off
+      ansible.builtin.assert:
+        that: ansible_swaptotal_mb | int == 0
+    - name: Verify forwarding
+      ansible.builtin.command: sysctl -n net.ipv4.ip_forward
+      register: forwarding
+      changed_when: false
+      failed_when: forwarding.stdout != '1'
+    - ansible.builtin.import_tasks: tasks/check-cri.yml
+- name: Validate Kubernetes and networking
+  hosts: control_plane
+  become: true
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  tasks:
+    - name: Wait for expected nodes
+      ansible.builtin.command: "kubectl wait --for=condition=Ready node/{{ item }} --timeout=600s"
+      loop: "{{ groups['kubernetes'] }}"
+      changed_when: false
+    - name: Get registered nodes
+      ansible.builtin.command: kubectl get nodes -o json
+      register: cluster_nodes
+      changed_when: false
+    - name: Verify node membership
+      ansible.builtin.assert:
+        that:
+          - (cluster_nodes.stdout | from_json)['items'] | map(attribute='metadata.name') | sort == groups['kubernetes'] | sort
+    - name: Verify node addresses and versions
+      ansible.builtin.assert:
+        that:
+          - hostvars[item.metadata.name].ansible_host in (item.status.addresses | selectattr('type', 'equalto', 'InternalIP') | map(attribute='address') | list)
+          - item.status.nodeInfo.kubeletVersion is match('^v' ~ (hostvars[item.metadata.name].kubernetes_minor | regex_escape) ~ '[.][0-9]+')
+          - item.status.nodeInfo.containerRuntimeVersion is match('^containerd://v?' ~ (hostvars[item.metadata.name].containerd_minor | regex_escape) ~ '[.][0-9]+')
+      loop: "{{ (cluster_nodes.stdout | from_json)['items'] }}"
+      loop_control:
+        label: "{{ item.metadata.name }}"
+    - name: Wait for Flannel on Ubuntu
+      ansible.builtin.command: kubectl -n kube-flannel rollout status daemonset/kube-flannel-ds --timeout=300s
+      changed_when: false
+    - name: Wait for CoreDNS and kube-proxy
+      ansible.builtin.command: "kubectl -n kube-system rollout status {{ item }} --timeout=600s"
+      loop: [deployment/coredns, daemonset/kube-proxy]
+      changed_when: false
+    - name: Read node and system status
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - kubectl get nodes -o wide
+        - kubectl get pods -A -o wide
+      register: status_output
+      changed_when: false
+    - name: Display results
+      ansible.builtin.debug:
+        msg: "{{ item.stdout_lines }}"
+      loop: "{{ status_output.results }}"
+      loop_control:
+        label: "{{ item.item }}"

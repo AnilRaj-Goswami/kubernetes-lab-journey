@@ -1,0 +1,75 @@
+---
+- name: Never reset a subset of unverified nodes
+  ansible.builtin.assert:
+    that: hostvars[item].reset_verified | default(false) | bool
+  loop: "{{ groups['kubernetes'] }}"
+- name: Stop kubelet during cleanup
+  ansible.builtin.systemd:
+    name: kubelet
+    state: stopped
+    enabled: false
+- name: Remove the matching control plane login configuration
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_python_interpreter }}"
+      - -c
+      - |
+        import pwd, sys
+        from pathlib import Path
+        config = Path(pwd.getpwnam(sys.argv[1]).pw_dir) / ".kube/config"
+        if config.exists():
+            if config.resolve() != config or config.read_bytes() != Path("/etc/kubernetes/admin.conf").read_bytes():
+                sys.exit("Login kubeconfig changed, aborting")
+            config.unlink()
+            print("removed")
+      - "{{ ansible_user }}"
+  register: cleanup_config
+  changed_when: "'removed' in cleanup_config.stdout"
+  when: inventory_hostname in groups['control_plane']
+- name: Reset kubeadm and local cluster membership
+  ansible.builtin.command: "kubeadm reset --force --cri-socket {{ cri_socket }}"
+  timeout: 240
+- name: Refuse recursive cleanup if any mounts remain
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_python_interpreter }}"
+      - -c
+      - |
+        from pathlib import Path
+        for line in Path('/proc/self/mountinfo').read_text().splitlines():
+            mount = line.split()[4]
+            for path in ('/var/lib/kubelet', '/etc/kubernetes', '/var/lib/etcd', '/var/lib/cni'):
+                if mount == path or mount.startswith(path + '/'):
+                    raise SystemExit('Remaining mount at ' + mount)
+  changed_when: false
+- name: Clear dedicated Kubernetes and Flannel state
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/kubernetes
+    - /var/lib/kubelet
+    - /var/lib/etcd
+    - /etc/cni/net.d/10-flannel.conflist
+    - /var/lib/cni
+    - /etc/klj-flannel.yml
+    - /etc/klj-kubeadm-init.yml
+    - /run/klj-kubeadm-join.yml
+    - /run/klj-kubeadm-attempt
+- name: Find pinned Flannel manifests cached by the lab
+  ansible.builtin.find:
+    paths: /etc
+    use_regex: true
+    patterns: ["^klj-flannel-v[0-9]+[.][0-9]+[.][0-9]+[.]yml$"]
+  register: flannel_cache
+- name: Remove cached pinned manifests
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ flannel_cache.files }}"
+- name: Clear transient network interfaces and rules by rebooting this guest
+  ansible.builtin.reboot:
+    reboot_timeout: 240
+- name: Record successful reset and reconnect
+  ansible.builtin.set_fact:
+    reset_finished: true

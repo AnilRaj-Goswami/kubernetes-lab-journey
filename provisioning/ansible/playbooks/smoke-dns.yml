@@ -1,0 +1,10 @@
+---
+- name: Verify DNS from a temporary pod
+  hosts: control_plane
+  gather_facts: false
+  tasks:
+    - name: Resolve the Kubernetes service from BusyBox
+      ansible.builtin.command: >-
+        kubectl run klj-dns-{{ smoke_id }} --image=busybox:{{ busybox_version }}
+        --restart=Never --attach --rm --pod-running-timeout=120s --
+        nslookup kubernetes.default.svc.cluster.local

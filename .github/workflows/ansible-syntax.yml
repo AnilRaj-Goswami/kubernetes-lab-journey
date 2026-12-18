@@ -1,0 +1,152 @@
+name: Ansible syntax
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Load only the example inventory
+        run: cp inventory/kube_nodes.example.yml inventory/kube_nodes.yml
+      - run: sudo apt-get update && sudo apt-get install -y ansible
+      - name: Test aggregate reporting and shell syntax
+        if: ${{ !cancelled() }}
+        working-directory: provisioning/ansible
+        run: |
+          sh -n probe.sh
+          bash -n provision-stages.sh
+          python3 -m unittest discover -v
+      - name: Verify repository inventory and automatic variable loading
+        if: ${{ !cancelled() }}
+        working-directory: provisioning/ansible
+        run: |
+          ansible-inventory --playbook-dir playbooks --list | jq -e '._meta.hostvars[.control_plane.hosts[0]] | .ansible_host and .lab_profile and .kubernetes_minor and .containerd_minor and .flannel_release and .busybox_version and .runner_python and .runner_ansible_core and .pod_cidr'
+          ansible-playbook playbooks/site.yml --syntax-check
+          ansible-playbook playbooks/recover.yml --syntax-check
+          ansible-playbook playbooks/rollback.yml --syntax-check
+          ansible-playbook playbooks/teardown.yml --syntax-check
+          ansible-playbook playbooks/purge.yml --syntax-check
+          ansible-playbook playbooks/smoke-dns.yml --syntax-check
+          for f in playbooks/tasks/*.yml; do
+            python3 -c 'import sys,yaml; assert isinstance(yaml.safe_load(open(sys.argv[1])),list)' "$f"
+          done
+      - name: Verify repair isolation and task loading without guest access
+        if: ${{ !cancelled() }}
+        working-directory: provisioning/ansible
+        run: |
+          set -eu
+          tmp="$(mktemp -d)"
+          cp playbooks/tasks/recover-group.yml "$tmp/"
+          cat > "$tmp/broken.yml" <<'YAML'
+          - ansible.builtin.fail:
+              msg: simulated failure
+          YAML
+          cat > "$tmp/next.yml" <<'YAML'
+          - ansible.builtin.set_fact:
+              reached_next: true
+          YAML
+          cat > "$tmp/verify.yml" <<'YAML'
+          - hosts: localhost
+            gather_facts: false
+            connection: local
+            tasks:
+              - ansible.builtin.include_tasks: recover-group.yml
+                loop: [broken, next]
+                loop_control:
+                  loop_var: repair_group
+              - ansible.builtin.assert:
+                  that:
+                    - failed_groups == ['broken']
+                    - reached_next
+          YAML
+          ansible-playbook -i localhost, "$tmp/verify.yml"
+      - name: Regression test for the real lab safety guard
+        if: ${{ !cancelled() }}
+        working-directory: provisioning/ansible
+        run: |
+          python3 - <<'PY'
+          import copy
+          import json
+          import pathlib
+          import subprocess
+          import tempfile
+          import yaml
+
+          guard = pathlib.Path("playbooks/tasks/guard.yml").resolve()
+          with tempfile.TemporaryDirectory() as directory:
+              root = pathlib.Path(directory)
+              play = root / "guard-test.yml"
+              play.write_text(json.dumps([{
+                  "hosts": "kubernetes",
+                  "gather_facts": False,
+                  "connection": "local",
+                  "tasks": [{"ansible.builtin.import_tasks": str(guard)}]
+              }]))
+
+              for count in (2, 3, 90):
+                  inventory = yaml.safe_load(pathlib.Path("../../inventory/kube_nodes.yml").read_text())
+                  inventory["all"]["children"]["kubernetes"]["vars"].update(lab_profile="ubuntu2604", ansible_become_method="sudo")
+                  groups = inventory["all"]["children"]["kubernetes"]["children"]
+                  groups["control_plane"]["hosts"] = {"klj-k8s-master": {"ansible_host": "192.168.101.160"}}
+                  groups["workers"]["hosts"] = {
+                      f"klj-k8s-worker{i}": {"ansible_host": f"10.20.30.{i}"}
+                      for i in range(1, count + 1)}
+                  for group in groups.values():
+                      for name, facts in group["hosts"].items():
+                          facts.update(
+                              ansible_connection="local",
+                              ansible_architecture="x86_64",
+                              ansible_distribution="Ubuntu",
+                              ansible_distribution_version="26.04",
+                              ansible_hostname=name,
+                              ansible_all_ipv4_addresses=[facts["ansible_host"]])
+                  def run(data, expected_success):
+                      path = root / "inventory.yml"
+                      path.write_text(json.dumps(data))
+                      result = subprocess.run(
+                          ["ansible-playbook", "-i", str(path), str(play)],
+                          capture_output=True, text=True)
+                      if (result.returncode == 0) != expected_success:
+                          raise AssertionError(result.stdout + result.stderr)
+                      if not expected_success and "Expected the matching disposable lab" not in result.stdout:
+                          raise AssertionError(result.stdout + result.stderr)
+
+                  run(inventory, True)
+                  if count == 2:
+                      bad = copy.deepcopy(inventory)
+                      worker = bad["all"]["children"]["kubernetes"]["children"]["workers"]["hosts"]["klj-k8s-worker1"]
+                      worker["ansible_host"] = "192.168.101.160"
+                      worker["ansible_all_ipv4_addresses"] = ["192.168.101.160"]
+                      run(bad, False)
+                      bad = copy.deepcopy(inventory)
+                      worker = bad["all"]["children"]["kubernetes"]["children"]["workers"]["hosts"]["klj-k8s-worker1"]
+                      worker["ansible_distribution"] = "Debian"
+                      run(bad, False)
+                      bad = copy.deepcopy(inventory)
+                      worker = bad["all"]["children"]["kubernetes"]["children"]["workers"]["hosts"]["klj-k8s-worker1"]
+                      worker["ansible_distribution_version"] = "24.04"
+                      run(bad, False)
+                      for profile, distro, version, accepted in [
+                          ("ubuntu2404", "Ubuntu", "24.04.1", True),
+                          ("debian13", "Debian", "13", False),
+                          ("alpine325", "Alpine", "3.25.0", False),
+                      ]:
+                          candidate = copy.deepcopy(inventory)
+                          target = candidate["all"]["children"]["kubernetes"]
+                          target["vars"]["lab_profile"] = profile
+                          for group in target["children"].values():
+                              for facts in group["hosts"].values():
+                                  facts.update(ansible_distribution=distro, ansible_distribution_version=version)
+                          run(candidate, accepted)
+                      bad = copy.deepcopy(inventory)
+                      worker = bad["all"]["children"]["kubernetes"]["children"]["workers"]["hosts"]["klj-k8s-worker1"]
+                      worker["ansible_architecture"] = "i686"
+                      run(bad, False)
+              print("Lab guard regression checks passed")
+          PY

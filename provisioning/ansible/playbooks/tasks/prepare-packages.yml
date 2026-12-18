@@ -1,0 +1,21 @@
+---
+- name: Install APT prerequisites
+  block:
+    - name: Refresh APT package indexes strictly
+      ansible.builtin.command: apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+      register: apt_refresh
+      until: apt_refresh.rc == 0
+      retries: 3
+      delay: 10
+      changed_when: false
+    - name: Install prerequisites
+      ansible.builtin.apt:
+        name: [ca-certificates, curl, gpg, conntrack, iptables, kmod, python3-apt]
+        fail_on_autoremove: true
+        update_cache: false
+        lock_timeout: 120
+        state: present
+      register: prerequisites_install
+      until: prerequisites_install is succeeded
+      retries: 3
+      delay: 10

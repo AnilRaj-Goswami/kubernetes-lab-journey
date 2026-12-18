@@ -1,0 +1,20 @@
+---
+- name: Reject wrong OS, architecture, host identity or topology
+  ansible.builtin.assert:
+    that:
+      - >-
+        (lab_profile == 'ubuntu2604' and ansible_distribution == 'Ubuntu'
+         and ansible_distribution_version is match('^26[.]04([.]|$)')) or
+        (lab_profile == 'ubuntu2404' and ansible_distribution == 'Ubuntu'
+         and ansible_distribution_version is match('^24[.]04([.]|$)'))
+      - ansible_architecture == 'x86_64'
+      - ansible_hostname == inventory_hostname
+      - inventory_hostname is match('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
+      - ansible_host in ansible_all_ipv4_addresses
+      - groups['control_plane'] | length == 1
+      - groups['workers'] | length >= 1
+      - groups['control_plane'] | intersect(groups['workers']) | length == 0
+      - groups['kubernetes'] | sort == (groups['control_plane'] + groups['workers']) | sort
+      - groups['kubernetes'] | map('extract', hostvars, 'lab_profile') | unique | length == 1
+      - groups['kubernetes'] | map('extract', hostvars, 'ansible_host') | unique | length == groups['kubernetes'] | length
+    fail_msg: Expected the matching disposable lab profile, x86_64 architecture, hostname, role and inventory address.

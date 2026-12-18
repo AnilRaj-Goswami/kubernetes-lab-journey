@@ -1,0 +1,50 @@
+---
+- name: Verify every guest before changing any node
+  hosts: kubernetes
+  become: true
+  any_errors_fatal: true
+  strategy: linear
+  tasks:
+    - ansible.builtin.import_tasks: tasks/guard.yml
+    - name: Require confirmation and a complete inventory
+      ansible.builtin.assert:
+        that:
+          - klj_confirm_reset | default('') == 'RESET'
+          - ansible_play_hosts | sort == groups['kubernetes'] | sort
+          - not ansible_check_mode
+    - name: Verify the lab endpoint and refuse unrelated state
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_python_interpreter }}"
+          - -c
+          - "{{ lookup('file', 'reset_guard.py') }}"
+          - "{{ ansible_user }}"
+          - "{{ hostvars[groups['control_plane'][0]].ansible_host }}"
+          - "{{ 'master' if inventory_hostname in groups['control_plane'] else 'worker' }}"
+      changed_when: false
+    - name: Mark this guest verified for this playbook run
+      ansible.builtin.set_fact:
+        reset_verified: true
+
+- name: Reset workers one at a time
+  hosts: workers
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_tasks: tasks/reset-node.yml
+
+- name: Reset the control plane last
+  hosts: control_plane
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Require all workers to have returned successfully
+      ansible.builtin.assert:
+        that: hostvars[item].reset_finished | default(false) | bool
+      loop: "{{ groups['workers'] }}"
+    - ansible.builtin.import_tasks: tasks/reset-node.yml
+
+- import_playbook: baseline.yml
+  vars:
+    klj_require_clean: true

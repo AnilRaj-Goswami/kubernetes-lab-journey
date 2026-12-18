@@ -1,0 +1,103 @@
+name: Build Kubernetes lab
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Check, provision, tear down or purge the Kubernetes lab
+        type: choice
+        required: true
+        default: check
+        options: [check, provision, teardown, purge]
+      confirm_reset:
+        description: "RESET for teardown or PURGE to also erase packages and images on all nodes"
+        type: string
+        required: false
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: kubernetes-lab-host
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.event.repository.private && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, X64, kubernetes-lab]
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: provisioning/ansible
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        timeout-minutes: 3
+        with:
+          clean: true
+          persist-credentials: false
+      - name: Load private inventory
+        env:
+          KLJ_INVENTORY: ${{ secrets.KLJ_INVENTORY }}
+        run: |
+          test -n "$KLJ_INVENTORY" || { echo "::error::Set KLJ_INVENTORY"; exit 1; }
+          umask 077
+          printf '%s\n' "$KLJ_INVENTORY" > ../../inventory/kube_nodes.yml
+      - name: Require explicit teardown confirmation
+        if: inputs.mode == 'teardown'
+        env:
+          CONFIRM_RESET: ${{ inputs.confirm_reset }}
+        run: |
+          if [ "$CONFIRM_RESET" != RESET ]; then
+            echo "::error::Enter RESET to tear down the lab."
+            exit 1
+          fi
+      - name: Reset lab workers and control plane
+        if: success() && inputs.mode == 'teardown'
+        timeout-minutes: 45
+        run: ansible-playbook playbooks/teardown.yml -e klj_confirm_reset=RESET
+      - name: Require explicit purge confirmation
+        if: inputs.mode == 'purge'
+        env:
+          CONFIRM_PURGE: ${{ inputs.confirm_reset }}
+        run: |
+          if [ "$CONFIRM_PURGE" != PURGE ]; then
+            echo "::error::Type PURGE to remove the cluster, packages and runtime storage."
+            exit 1
+          fi
+      - name: Purge the dedicated Kubernetes guests
+        if: success() && inputs.mode == 'purge'
+        timeout-minutes: 90
+        run: ansible-playbook playbooks/purge.yml -e klj_confirm_purge=PURGE
+      - name: Check, repair and verify prerequisites
+        if: inputs.mode == 'check' || inputs.mode == 'provision'
+        timeout-minutes: 20
+        env:
+          KLJ_SSH_USER: ${{ secrets.KLJ_SSH_USER }}
+          KLJ_SSH_PASSWORD: ${{ secrets.KLJ_SSH_PASSWORD }}
+        run: |
+          export KLJ_COLLECTION_DIR="$(mktemp -d "$RUNNER_TEMP/klj-collections.XXXXXXXX")"
+          export ANSIBLE_COLLECTIONS_PATH="$KLJ_COLLECTION_DIR:${ANSIBLE_COLLECTIONS_PATH:-${ANSIBLE_COLLECTIONS_PATHS:-$HOME/.ansible/collections:/usr/share/ansible/collections}}"
+          echo "ANSIBLE_COLLECTIONS_PATH=$ANSIBLE_COLLECTIONS_PATH" >> "$GITHUB_ENV"
+          python3 preflight.py
+      - name: Provision and validate cluster
+        id: configure
+        if: success() && inputs.mode == 'provision'
+        timeout-minutes: 98
+        env:
+          PROVISION_UNTIL: full
+        run: bash provision-stages.sh
+      - name: Retire installation markers after successful configuration
+        if: success() && steps.configure.outcome == 'success'
+        timeout-minutes: 3
+        run: ansible kubernetes -b -m file -a "path=/run/klj-kubeadm-attempt state=absent"
+      - name: Check API and DNS on the control plane
+        if: success() && steps.configure.outcome == 'success'
+        timeout-minutes: 5
+        run: |
+          ansible control_plane -m command -a "kubectl get --raw=/readyz"
+          ansible-playbook playbooks/smoke-dns.yml -e "smoke_id=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+      - name: Roll back failed fresh kubeadm installation
+        if: failure() && steps.configure.outcome == 'failure'
+        timeout-minutes: 15
+        run: ansible-playbook playbooks/rollback.yml -e "klj_attempt=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Remove local inventory
+        if: always()
+        run: rm -f ../../inventory/kube_nodes.yml

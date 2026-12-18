@@ -1,0 +1,13 @@
+---
+- name: Persist kernel modules
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/klj-kubernetes.conf
+    mode: "0644"
+    content: |
+      overlay
+      br_netfilter
+      vxlan
+- name: Load kernel modules
+  ansible.builtin.command: "modprobe {{ item }}"
+  changed_when: false
+  loop: [overlay, br_netfilter, vxlan]

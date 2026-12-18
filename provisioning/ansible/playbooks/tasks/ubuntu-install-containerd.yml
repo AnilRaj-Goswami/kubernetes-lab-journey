@@ -1,0 +1,38 @@
+---
+- name: Ensure keyring directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+- name: Fetch Docker signing key
+  ansible.builtin.get_url:
+    url: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/gpg"
+    dest: /etc/apt/keyrings/klj-docker.asc
+    mode: "0644"
+- name: Configure signed Docker repository for this distribution
+  ansible.builtin.apt_repository:
+    repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/klj-docker.asc] https://download.docker.com/linux/{{ ansible_distribution | lower }} {{ ansible_distribution_release }} stable"
+    filename: klj-docker
+    state: present
+    update_cache: false
+- name: Refresh package indexes including Docker repository
+  ansible.builtin.command: apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+  register: apt_refresh
+  until: apt_refresh.rc == 0
+  retries: 3
+  delay: 10
+  changed_when: false
+- name: Install compatible containerd package including runc
+  ansible.builtin.apt:
+    name: "containerd.io={{ containerd_minor }}.*"
+    state: present
+    update_cache: false
+    lock_timeout: 120
+  register: runtime_install
+  until: runtime_install is succeeded
+  retries: 3
+  delay: 10
+- name: Hold containerd
+  ansible.builtin.dpkg_selections:
+    name: containerd.io
+    selection: hold
