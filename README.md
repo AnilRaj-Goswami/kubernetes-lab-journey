@@ -2,22 +2,27 @@
 
 Build a Kubernetes cluster on existing Ubuntu Server VMs using GitHub Actions, Ansible and kubeadm. The tested setup uses VMware Workstation, one control plane, two workers and a separate self-hosted runner. Containerd runs the containers and Flannel connects the pods.
 
+## Fork and customize
+
+This is a read-only reference project. We don’t accept pull requests. To customize the examples, select **Fork → Create fork** and make changes in your own copy.
+
+**Forks of public repositories are public.** Keep your inventory, credentials and self-hosted runner out of the fork. The lab workflow runs only in a private repository.
+
 ## Quick start
 
-This repository is a template. Keep your live deployment in a separate **private** repository. Never attach a lab runner to the public copy. See [security guidance](SECURITY.md).
-
-In your private copy, create the inventory and activate the workflow from the repository root.
+1. Create an empty **private** GitHub repository for your lab.
+2. In your fork, select **Code → Download ZIP**. Extract the archive and commit the contents of the project folder to `main` in the private repository. Include the hidden `.github` directory and `.gitignore` file.
+3. Clone the private repository. From its root, create the local inventory and enable the deployment workflow.
 
 ```bash
 cp inventory/kube_nodes.example.yml inventory/kube_nodes.yml
 cp .github/templates/build-lab.yml .github/workflows/build-lab.yml
 ```
 
-Edit the local inventory. For Actions, save its contents as the private repository secret `KLJ_INVENTORY` and commit only the workflow. For manual runs, use the ignored local file.
-
-1. [Prepare the VMs and runner](docs/prerequisites.md). The workflow expects running guests with SSH access.
-2. Set the hostnames, private IPs and SSH user in your local `inventory/kube_nodes.yml`. Review [versions.yml](inventory/group_vars/all/versions.yml) and [network ranges and resource limits](provisioning/ansible/playbooks/group_vars/all/kubernetes_configuration.yml).
-3. Go to **Actions → Build Kubernetes lab → Run workflow** on `main`. Run `check` first. Once it passes, run `provision`.
+4. [Prepare the VMs and runner](docs/prerequisites.md). The workflow expects running guests with SSH access.
+5. Set the hostnames, private IPs and SSH user in your local `inventory/kube_nodes.yml`. Review [versions.yml](inventory/group_vars/all/versions.yml) and [network ranges and resource limits](provisioning/ansible/playbooks/group_vars/all/kubernetes_configuration.yml).
+6. Save the completed inventory as the private repository secret `KLJ_INVENTORY`. Commit and push only `.github/workflows/build-lab.yml` to the private repository. Keep the ignored inventory file local. See [security guidance](SECURITY.md).
+7. Go to **Actions → Build Kubernetes lab → Run workflow** on `main`. Run `check` first. Once it passes, run `provision`.
 
 ## Workflow options
 
